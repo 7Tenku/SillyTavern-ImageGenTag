@@ -9,10 +9,19 @@ const PROMPT_KEY = 'image_gen_tag_instructions';
 const LOG = '[Image Gen Tag]';
 
 const TAG_RE = /<image_gen\s*>([\s\S]*?)<\/image_gen\s*>/gi;
+const RUN_RE = /<image_gen\s*>[\s\S]*?<\/image_gen\s*>(?:\s*<image_gen\s*>[\s\S]*?<\/image_gen\s*>)*/gi;
 const OPEN_TAG_RE = /<image_gen\s*>(?![\s\S]*<\/image_gen\s*>)[\s\S]*$/i;
 const TOKEN_RE = /IGENTOKEN(\d+)N(\d+)X/g;
 
 const DEFAULT_INSTRUCTION = [
+    'You can show pictures in your replies. When a scene, an outfit, a place or a moment is worth showing, write <image_gen>...</image_gen> with either comma-separated Danbooru tags',
+    '(for example: <image_gen>1girl, silver hair, blue eyes, school uniform, cherry blossoms, smiling, outdoors</image_gen>)',
+    'or a short description of what is visible. Describe only what can be seen: characters, appearance, clothing, pose, expression, setting, lighting.',
+    'Each tag is one separate picture and must describe it completely on its own. You may use up to {max_images} tags in one reply, for example to show several moments, places or characters, and keep writing the reply normally around them.',
+].join(' ');
+
+/** The 1.0.0 default, replaced automatically if the user never edited it. */
+const OLD_DEFAULT_INSTRUCTION = [
     'You can show pictures in your replies. When a scene, an outfit, a place or a moment is worth showing, write <image_gen>...</image_gen> with either comma-separated Danbooru tags',
     '(for example: <image_gen>1girl, silver hair, blue eyes, school uniform, cherry blossoms, smiling, outdoors</image_gen>)',
     'or a short description of what is visible. Describe only what can be seen: characters, appearance, clothing, pose, expression, setting, lighting.',
@@ -24,6 +33,7 @@ const defaults = {
     auto: true,
     user_messages: true,
     show_caption: false,
+    max_images: 4,
     inject: true,
     instruction: DEFAULT_INSTRUCTION,
     inject_depth: 1,
@@ -37,8 +47,8 @@ const defaults = {
     steps: 30,
     cfg: 4,
     seed: -1,
-    prefix: 'masterpiece, best quality',
-    negative: 'worst quality, low quality, blurry, jpeg artifacts, watermark, signature',
+    prefix: 'masterpiece, best quality, safe',
+    negative: 'nsfw, explicit, nude, worst quality, low quality, blurry, jpeg artifacts, watermark, signature',
     save_in_webui: false,
 };
 
@@ -70,13 +80,33 @@ function normalizePrompt(text) {
     return String(text).replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * Gives every tag a key. A repeated prompt gets "prompt #2", "#3"… so identical
+ * tags in one message still become separate images.
+ */
+function makeKeyer() {
+    const counts = new Map();
+    return (prompt) => {
+        const n = (counts.get(prompt) ?? 0) + 1;
+        counts.set(prompt, n);
+        return n > 1 ? `${prompt} #${n}` : prompt;
+    };
+}
+
+/** @returns {{key: string, prompt: string}[]} the tags of a message, in order */
 function getPromptsFromText(text) {
-    const prompts = [];
+    const items = [];
+    const keyOf = makeKeyer();
     for (const match of String(text ?? '').matchAll(TAG_RE)) {
         const prompt = normalizePrompt(match[1]);
-        if (prompt) prompts.push(prompt);
+        if (prompt) items.push({ key: keyOf(prompt), prompt });
     }
-    return prompts;
+    return items;
+}
+
+function autoLimit() {
+    const max = Number(settings().max_images);
+    return max > 0 ? max : Infinity;
 }
 
 function getStatus(message, prompt) {
@@ -103,12 +133,12 @@ function canHandle(message) {
 // Rendering (message formatter hooks)
 // ---------------------------------------------------------------------------
 
-function renderBlock(message, messageId, prompt, index) {
+function renderBlock(message, messageId, { key, prompt }, index) {
     const s = settings();
     const safePrompt = escapeHtml(prompt);
     const caption = s.show_caption ? `<span class="igen-caption">${safePrompt}</span>` : '';
-    const result = message ? getResult(message, prompt) : null;
-    const status = message ? getStatus(message, prompt) : null;
+    const result = message ? getResult(message, key) : null;
+    const status = message ? getStatus(message, key) : null;
     const data = `data-mesid="${messageId}" data-idx="${index}"`;
 
     if (result?.url) {
@@ -141,10 +171,16 @@ function beforeRegexHook(mes, info) {
     const id = ++stashCounter;
     const blocks = [];
     let index = 0;
-    let out = mes.replace(TAG_RE, (_match, inner) => {
-        const prompt = normalizePrompt(inner);
-        if (!prompt) return '';
-        blocks.push(renderBlock(message, messageId, prompt, index++));
+    const keyOf = makeKeyer();
+    // Tags separated only by whitespace form one run and are shown together as a grid.
+    let out = mes.replace(RUN_RE, (run) => {
+        const parts = [];
+        for (const match of run.matchAll(TAG_RE)) {
+            const prompt = normalizePrompt(match[1]);
+            if (prompt) parts.push(renderBlock(message, messageId, { key: keyOf(prompt), prompt }, index++));
+        }
+        if (!parts.length) return '';
+        blocks.push(parts.length > 1 ? `<span class="igen-gallery">${parts.join('')}</span>` : parts[0]);
         return `IGENTOKEN${id}N${blocks.length - 1}X`;
     });
     // A tag that is still being streamed in: show a placeholder instead of the half-written prompt.
@@ -248,14 +284,14 @@ function enqueue(task) {
     return run;
 }
 
-async function generateFor(messageId, prompt, { force = false } = {}) {
+async function generateFor(messageId, { key, prompt }, { force = false } = {}) {
     const chat = ctx().chat;
     const message = chat[messageId];
     if (!message || !canHandle(message)) return;
-    if (getStatus(message, prompt) === 'pending') return;
-    if (!force && (getResult(message, prompt) || getStatus(message, prompt))) return;
+    if (getStatus(message, key) === 'pending') return;
+    if (!force && (getResult(message, key) || getStatus(message, key))) return;
 
-    setStatus(message, prompt, 'pending');
+    setStatus(message, key, 'pending');
     rerender(messageId);
 
     await enqueue(async () => {
@@ -264,12 +300,12 @@ async function generateFor(messageId, prompt, { force = false } = {}) {
             const url = await saveImage(image, prompt);
             message.extra ??= {};
             message.extra.image_gen ??= {};
-            message.extra.image_gen[prompt] = { url, seed };
-            setStatus(message, prompt, null);
+            message.extra.image_gen[key] = { url, seed };
+            setStatus(message, key, null);
             await ctx().saveChat();
         } catch (error) {
             console.error(LOG, error);
-            setStatus(message, prompt, 'failed');
+            setStatus(message, key, 'failed');
             toastr.error(String(error.message || error), 'Image Gen Tag');
         }
         // The message may have moved (e.g. deleted messages above it): find it again.
@@ -287,8 +323,9 @@ function processMessage(messageId) {
     if (!(id >= 0) || id < chat.length - 2) return;
     const message = chat[id];
     if (!canHandle(message)) return;
-    for (const prompt of new Set(getPromptsFromText(message.mes))) {
-        generateFor(id, prompt);
+    // Beyond the per-message limit, tags show a Generate button instead.
+    for (const item of getPromptsFromText(message.mes).slice(0, autoLimit())) {
+        generateFor(id, item);
     }
 }
 
@@ -300,8 +337,8 @@ function onRegenClick(event) {
     const index = Number(button.dataset.idx);
     const message = ctx().chat[messageId];
     if (!message) return;
-    const prompt = getPromptsFromText(message.mes)[index];
-    if (prompt) generateFor(messageId, prompt, { force: true });
+    const item = getPromptsFromText(message.mes)[index];
+    if (item) generateFor(messageId, item, { force: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -310,7 +347,8 @@ function onRegenClick(event) {
 
 function updateInjection() {
     const s = settings();
-    const value = s.enabled && s.inject ? s.instruction : '';
+    const max = Number(s.max_images) > 0 ? String(s.max_images) : 'several';
+    const value = s.enabled && s.inject ? String(s.instruction).replaceAll('{max_images}', max) : '';
     // position 1 = in-chat at depth, role 0 = system
     ctx().setExtensionPrompt(PROMPT_KEY, value, 1, Number(s.inject_depth) || 0, false, 0);
 }
@@ -324,6 +362,7 @@ const FIELDS = {
     igen_auto: ['auto', 'bool'],
     igen_user_messages: ['user_messages', 'bool'],
     igen_show_caption: ['show_caption', 'bool'],
+    igen_max_images: ['max_images', 'number'],
     igen_inject: ['inject', 'bool'],
     igen_instruction: ['instruction', 'text'],
     igen_inject_depth: ['inject_depth', 'number'],
@@ -374,7 +413,7 @@ function bindUi() {
             const s = settings();
             s[key] = type === 'bool' ? el.checked : type === 'number' ? Number(el.value) : el.value;
             ctx().saveSettingsDebounced();
-            if (['enabled', 'inject', 'instruction', 'inject_depth'].includes(key)) updateInjection();
+            if (['enabled', 'inject', 'instruction', 'inject_depth', 'max_images'].includes(key)) updateInjection();
             if (['enabled', 'show_caption', 'user_messages'].includes(key)) refreshVisibleMessages();
         });
     }
@@ -448,6 +487,9 @@ function refreshVisibleMessages() {
 async function init() {
     const context = ctx();
     context.extensionSettings[MODULE] = Object.assign({}, defaults, context.extensionSettings[MODULE]);
+    if (context.extensionSettings[MODULE].instruction === OLD_DEFAULT_INSTRUCTION) {
+        context.extensionSettings[MODULE].instruction = DEFAULT_INSTRUCTION;
+    }
 
     const html = await (await fetch(new URL('settings.html', import.meta.url))).text();
     const container = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');

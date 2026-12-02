@@ -12,10 +12,15 @@
             <label class="checkbox_label"><input id="igen_auto" type="checkbox"> <span>Generate automatically for new messages</span></label>
             <label class="checkbox_label"><input id="igen_user_messages" type="checkbox"> <span>Also handle tags in my own messages</span></label>
             <label class="checkbox_label"><input id="igen_show_caption" type="checkbox"> <span>Show the prompt under each image</span></label>
+            <div class="flex-container">
+                <label for="igen_max_images" class="flex1">Images generated automatically per message <small>(0 = no limit; extra tags get a Generate button)</small></label>
+                <input id="igen_max_images" class="text_pole flex1" type="number" min="0" max="20">
+            </div>
 
             <h4>Teach the AI the tag</h4>
             <label class="checkbox_label"><input id="igen_inject" type="checkbox"> <span>Add instructions to the prompt</span></label>
             <textarea id="igen_instruction" class="text_pole textarea_compact" rows="5"></textarea>
+            <small><code>{max_images}</code> is replaced by the per-message limit.</small>
             <div class="flex-container">
                 <label for="igen_inject_depth" class="flex1">Insertion depth <small>(0 = after the last message)</small></label>
                 <input id="igen_inject_depth" class="text_pole flex1" type="number" min="0" max="100">
