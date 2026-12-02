@@ -1,0 +1,12 @@
+{
+    "display_name": "Image Gen Tag",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "7Tenku",
+    "version": "1.0.0",
+    "homePage": "https://github.com/7Tenku/SillyTavern-ImageGenTag",
+    "auto_update": true
+}
