@@ -6,7 +6,7 @@ Shows generated images right inside chat messages. Whenever a message contains
 <image_gen>1girl, silver hair, school uniform, cherry blossoms, smiling</image_gen>
 ```
 
-the tag is replaced by an image generated with your local **Stable Diffusion WebUI** (reForge, Forge or AUTOMATIC1111). Inside the tag you can write Danbooru tags or a plain description, whichever your model understands. Anima understands both.
+the tag is replaced by an image generated with your local **Stable Diffusion WebUI** (reForge, Forge or AUTOMATIC1111) or with **NovelAI**. Inside the tag you can write Danbooru tags or a plain description, whichever your model understands. Anima understands both.
 
 - The image appears exactly where the tag is in the message.
 - One message can hold several images: each tag becomes its own picture. Tags written right after each other (separated only by spaces or line breaks) are shown together in a grid. Even identical tags get separate images.
@@ -25,7 +25,7 @@ Requires **SillyTavern 1.19.0 or newer**.
    ```
    https://github.com/7Tenku/SillyTavern-ImageGenTag
    ```
-3. Open the **Image Gen Tag** panel in the Extensions list, check the WebUI URL, and click **Connect**.
+3. Open the **Image Gen Tag** panel in the Extensions list, choose the **Image source**, and click **Connect**.
 
 ## Set up the WebUI
 
@@ -38,7 +38,16 @@ set COMMANDLINE_ARGS=--api
 Requests go through SillyTavern's server (its `/api/sd` proxy), so the WebUI needs no CORS settings.
 
 - **WebUI on another computer:** start it with `--api --listen` and set the URL to `http://<that-pc-ip>:7860`.
-- **Password-protected WebUI:** enter the login (`user:password`) under **Connection**.
+- **Password-protected WebUI:** enter the login (`user:password`) under **Image source**.
+
+## Set up NovelAI
+
+1. In SillyTavern, open **API Connections**, choose **NovelAI**, paste your NovelAI key and connect once. The key is stored by SillyTavern's server, and this extension never sees it.
+2. In the Image Gen Tag panel, set **Image source** to **NovelAI** and click **Connect**. It shows your subscription tier and Anlas.
+
+**Anlas guard** (on by default) keeps every request within what Opus generates for free: at most 28 steps and 1 megapixel. Larger sizes are scaled down, keeping the aspect ratio, to multiples of 64. Turn it off only if you mean to spend Anlas, since auto-generation can produce many images.
+
+The WebUI and NovelAI each keep their own generation settings (model, sampler, size, prompts), so switching back and forth doesn't overwrite either one. **NovelAI defaults** sets NAI Diffusion V4.5 Full, 28 steps, CFG 5, Euler Ancestral, Karras, 832×1216.
 
 ## Settings
 
@@ -48,8 +57,9 @@ Requests go through SillyTavern's server (its `/api/sd` proxy), so the WebUI nee
 | Also handle tags in my own messages | Lets you write `<image_gen>` yourself. |
 | Images generated automatically per message | Default 4. Tags beyond the limit get a Generate button. 0 = no limit. |
 | Add instructions to the prompt | Injects the editable instruction text at the chosen depth, so the AI writes tags. |
-| Checkpoint | Model to use. Empty = whatever the WebUI currently has loaded. |
-| Sampler, Schedule, Steps, CFG, Size, Seed | Standard txt2img settings. **Anima defaults** sets 30 steps, CFG 4, Euler, Simple. |
+| Image source | Stable Diffusion WebUI or NovelAI. Each has its own generation settings. |
+| Checkpoint / Model | WebUI: the checkpoint (empty = whatever is loaded). NovelAI: the NAI model. |
+| Sampler, Schedule, Steps, CFG, Size, Seed | Standard txt2img settings. Presets: **Anima** (30 steps, CFG 4, Euler, Simple), **MOSS-Image** (25 steps, CFG 2.5, ER SDE, Simple), **SDXL**, **NovelAI**. |
 | Always add before the prompt | Quality tags added in front of every prompt. |
 | Negative prompt | Sent with every image. |
 

@@ -1,7 +1,10 @@
 /**
- * Image Gen Tag: renders <image_gen>prompt</image_gen> in chat messages as images
- * generated through Stable Diffusion WebUI (reForge / Forge / A1111), via
- * SillyTavern's own /api/sd proxy, so the WebUI needs no CORS settings.
+ * Image Gen Tag: renders <image_gen>prompt</image_gen> in chat messages as images.
+ * Sources:
+ *  - Stable Diffusion WebUI (reForge / Forge / A1111) through SillyTavern's /api/sd proxy,
+ *    so the WebUI needs no CORS settings.
+ *  - NovelAI through SillyTavern's /api/novelai proxy, which uses the NovelAI key saved in
+ *    SillyTavern's API Connections. The key never reaches this extension.
  */
 
 const MODULE = 'image_gen_tag';
@@ -28,6 +31,36 @@ const OLD_DEFAULT_INSTRUCTION = [
     'Use at most one image per reply, and keep writing the reply normally around it.',
 ].join(' ');
 
+/** Generation settings are kept per source, so switching sources keeps each one's tuning. */
+const PROFILE_KEYS = ['model', 'sampler', 'scheduler', 'width', 'height', 'steps', 'cfg', 'seed', 'prefix', 'negative'];
+
+const PROFILE_DEFAULTS = {
+    webui: {
+        model: '',
+        sampler: 'Euler',
+        scheduler: 'Simple',
+        width: 1024,
+        height: 1024,
+        steps: 30,
+        cfg: 4,
+        seed: -1,
+        prefix: 'masterpiece, best quality, safe',
+        negative: 'nsfw, explicit, nude, worst quality, low quality, blurry, jpeg artifacts, watermark, signature',
+    },
+    novelai: {
+        model: 'nai-diffusion-4-5-full',
+        sampler: 'k_euler_ancestral',
+        scheduler: 'karras',
+        width: 832,
+        height: 1216,
+        steps: 28,
+        cfg: 5,
+        seed: -1,
+        prefix: 'very aesthetic, masterpiece, no text',
+        negative: 'nsfw, lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page',
+    },
+};
+
 const defaults = {
     enabled: true,
     auto: true,
@@ -37,27 +70,37 @@ const defaults = {
     inject: true,
     instruction: DEFAULT_INSTRUCTION,
     inject_depth: 1,
+    source: 'webui',
     url: 'http://127.0.0.1:7860',
     auth: '',
-    model: '',
-    sampler: 'Euler',
-    scheduler: 'Simple',
-    width: 1024,
-    height: 1024,
-    steps: 30,
-    cfg: 4,
-    seed: -1,
-    prefix: 'masterpiece, best quality, safe',
-    negative: 'nsfw, explicit, nude, worst quality, low quality, blurry, jpeg artifacts, watermark, signature',
     save_in_webui: false,
+    nai_anlas_guard: true,
+    nai_variety_boost: false,
+    nai_decrisper: false,
 };
 
 const PRESETS = {
-    anima: { steps: 30, cfg: 4, sampler: 'Euler', scheduler: 'Simple' },
-    sdxl: { steps: 28, cfg: 5.5, sampler: 'Euler a', scheduler: 'Automatic' },
+    anima: { source: 'webui', values: { steps: 30, cfg: 4, sampler: 'Euler', scheduler: 'Simple' } },
+    moss: { source: 'webui', values: { steps: 25, cfg: 2.5, sampler: 'ER SDE', scheduler: 'Simple' } },
+    sdxl: { source: 'webui', values: { steps: 28, cfg: 5.5, sampler: 'Euler a', scheduler: 'Automatic' } },
+    nai: { source: 'novelai', values: { ...PROFILE_DEFAULTS.novelai, prefix: undefined, negative: undefined } },
 };
 
-/** Messages whose images are queued or being generated: WeakMap<message, Map<prompt, 'pending'|'failed'>> */
+const NAI_MODELS = [
+    { value: 'nai-diffusion-4-5-full', text: 'NAI Diffusion Anime V4.5 (Full)' },
+    { value: 'nai-diffusion-4-5-curated', text: 'NAI Diffusion Anime V4.5 (Curated)' },
+    { value: 'nai-diffusion-4-full', text: 'NAI Diffusion Anime V4 (Full)' },
+    { value: 'nai-diffusion-4-curated-preview', text: 'NAI Diffusion Anime V4 (Curated)' },
+    { value: 'nai-diffusion-3', text: 'NAI Diffusion Anime V3' },
+    { value: 'nai-diffusion-furry-3', text: 'NAI Diffusion Furry V3' },
+];
+const NAI_SAMPLERS = ['k_euler_ancestral', 'k_euler', 'k_dpmpp_2m', 'k_dpmpp_sde', 'k_dpmpp_2s_ancestral', 'k_dpm_fast', 'ddim'];
+const NAI_SCHEDULERS = ['karras', 'native', 'exponential', 'polyexponential'];
+const NAI_TIERS = { 0: 'Paper', 1: 'Tablet', 2: 'Scroll', 3: 'Opus' };
+const NAI_FREE_PIXELS = 1024 * 1024;
+const NAI_FREE_STEPS = 28;
+
+/** Messages whose images are queued or being generated: WeakMap<message, Map<key, 'pending'|'failed'>> */
 const runtime = new WeakMap();
 /** Prompts captured between the two formatter stages of one messageFormatting call. */
 const stash = new Map();
@@ -66,6 +109,7 @@ let queue = Promise.resolve();
 
 const ctx = () => SillyTavern.getContext();
 const settings = () => ctx().extensionSettings[MODULE];
+const profile = () => settings().profiles[settings().source];
 
 function escapeHtml(text) {
     return String(text)
@@ -109,18 +153,18 @@ function autoLimit() {
     return max > 0 ? max : Infinity;
 }
 
-function getStatus(message, prompt) {
-    return runtime.get(message)?.get(prompt);
+function getStatus(message, key) {
+    return runtime.get(message)?.get(key);
 }
 
-function setStatus(message, prompt, status) {
+function setStatus(message, key, status) {
     if (!runtime.has(message)) runtime.set(message, new Map());
     const map = runtime.get(message);
-    if (status) map.set(prompt, status); else map.delete(prompt);
+    if (status) map.set(key, status); else map.delete(key);
 }
 
-function getResult(message, prompt) {
-    return message?.extra?.image_gen?.[prompt];
+function getResult(message, key) {
+    return message?.extra?.image_gen?.[key];
 }
 
 function canHandle(message) {
@@ -216,7 +260,14 @@ function rerender(messageId) {
 // Generation
 // ---------------------------------------------------------------------------
 
-function connectionBody() {
+function joinPrompt(prefix, prompt) {
+    const p = String(prefix ?? '').trim().replace(/,\s*$/, '');
+    return p ? `${p}, ${prompt}` : prompt;
+}
+
+// --- Stable Diffusion WebUI ---
+
+function webuiConnection() {
     const s = settings();
     return { url: s.url, auth: s.auth };
 }
@@ -225,7 +276,7 @@ async function sdPost(path, body) {
     const response = await fetch(`/api/sd/${path}`, {
         method: 'POST',
         headers: ctx().getRequestHeaders(),
-        body: JSON.stringify({ ...connectionBody(), ...body }),
+        body: JSON.stringify({ ...webuiConnection(), ...body }),
     });
     if (!response.ok) {
         throw new Error(`${path} returned ${response.status} ${response.statusText}`);
@@ -233,28 +284,24 @@ async function sdPost(path, body) {
     return response.json();
 }
 
-function joinPrompt(prefix, prompt) {
-    const p = String(prefix ?? '').trim().replace(/,\s*$/, '');
-    return p ? `${p}, ${prompt}` : prompt;
-}
-
-async function generateImage(prompt) {
+async function generateWebui(prompt) {
     const s = settings();
+    const p = s.profiles.webui;
     const body = {
-        prompt: joinPrompt(s.prefix, prompt),
-        negative_prompt: s.negative,
-        steps: Number(s.steps),
-        cfg_scale: Number(s.cfg),
-        width: Number(s.width),
-        height: Number(s.height),
-        seed: Number(s.seed),
-        sampler_name: s.sampler,
-        scheduler: s.scheduler,
+        prompt: joinPrompt(p.prefix, prompt),
+        negative_prompt: p.negative,
+        steps: Number(p.steps),
+        cfg_scale: Number(p.cfg),
+        width: Number(p.width),
+        height: Number(p.height),
+        seed: Number(p.seed),
+        sampler_name: p.sampler,
+        scheduler: p.scheduler,
         batch_size: 1,
         n_iter: 1,
         send_images: true,
         save_images: !!s.save_in_webui,
-        override_settings: s.model ? { sd_model_checkpoint: s.model } : {},
+        override_settings: p.model ? { sd_model_checkpoint: p.model } : {},
         override_settings_restore_afterwards: false,
     };
     const data = await sdPost('generate', body);
@@ -264,6 +311,79 @@ async function generateImage(prompt) {
     try { seed = JSON.parse(data.info)?.seed ?? null; } catch { /* ignore */ }
     return { image, seed };
 }
+
+// --- NovelAI ---
+
+const roundTo64 = (n) => Math.max(64, Math.round(n / 64) * 64);
+
+/** NovelAI wants sides in multiples of 64; the Anlas guard keeps to what Opus generates for free. */
+function novelaiSize(p, guard) {
+    let width = roundTo64(Number(p.width));
+    let height = roundTo64(Number(p.height));
+    let steps = Math.min(Math.max(1, Number(p.steps)), 50);
+    if (guard) {
+        steps = Math.min(steps, NAI_FREE_STEPS);
+        if (width * height > NAI_FREE_PIXELS) {
+            const ratio = Math.sqrt(NAI_FREE_PIXELS / (width * height));
+            width = Math.floor(width * ratio / 64) * 64;
+            height = Math.floor(height * ratio / 64) * 64;
+        }
+    }
+    return { width, height, steps };
+}
+
+async function generateNovelai(prompt) {
+    const s = settings();
+    const p = s.profiles.novelai;
+    const { width, height, steps } = novelaiSize(p, s.nai_anlas_guard);
+    // Pick the seed here (instead of letting the server do it) so it can be recorded.
+    const seed = Number(p.seed) >= 0 ? Number(p.seed) : Math.floor(Math.random() * 4294967295);
+    const response = await fetch('/api/novelai/generate-image', {
+        method: 'POST',
+        headers: ctx().getRequestHeaders(),
+        body: JSON.stringify({
+            prompt: joinPrompt(p.prefix, prompt),
+            negative_prompt: p.negative,
+            model: p.model,
+            sampler: p.sampler,
+            scheduler: p.scheduler,
+            steps,
+            scale: Number(p.cfg),
+            width,
+            height,
+            seed,
+            variety_boost: !!s.nai_variety_boost,
+            decrisper: !!s.nai_decrisper,
+            upscale_ratio: 1,
+        }),
+    });
+    if (response.status === 400) {
+        throw new Error('No NovelAI key: in SillyTavern open API Connections, choose NovelAI, paste your key and connect.');
+    }
+    if (!response.ok) {
+        throw new Error(`NovelAI refused the request (${response.status}). Check your subscription and Anlas; the SillyTavern server console has the details.`);
+    }
+    const image = (await response.text()).trim();
+    if (!image) throw new Error('NovelAI returned no image');
+    return { image, seed };
+}
+
+async function novelaiStatus() {
+    const response = await fetch('/api/novelai/status', {
+        method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({}),
+    });
+    if (response.status === 400) throw new Error('no NovelAI key saved in API Connections → NovelAI');
+    if (!response.ok) throw new Error(`status check failed (${response.status})`);
+    const data = await response.json();
+    if (data?.error) throw new Error('NovelAI rejected the saved key');
+    return data;
+}
+
+function generateImage(prompt) {
+    return settings().source === 'novelai' ? generateNovelai(prompt) : generateWebui(prompt);
+}
+
+// --- Saving and queueing ---
 
 async function saveImage(base64, prompt) {
     const folder = ctx().name2 || 'image_gen';
@@ -278,6 +398,7 @@ async function saveImage(base64, prompt) {
     return path;
 }
 
+/** One generation at a time: the WebUI works through one job at a time, and NovelAI allows one at a time per account. */
 function enqueue(task) {
     const run = queue.then(task, task);
     queue = run.catch(() => { });
@@ -296,11 +417,12 @@ async function generateFor(messageId, { key, prompt }, { force = false } = {}) {
 
     await enqueue(async () => {
         try {
+            const source = settings().source;
             const { image, seed } = await generateImage(prompt);
             const url = await saveImage(image, prompt);
             message.extra ??= {};
             message.extra.image_gen ??= {};
-            message.extra.image_gen[key] = { url, seed };
+            message.extra.image_gen[key] = { url, seed, source };
             setStatus(message, key, null);
             await ctx().saveChat();
         } catch (error) {
@@ -357,6 +479,7 @@ function updateInjection() {
 // Settings UI
 // ---------------------------------------------------------------------------
 
+/** id → [key, type, scope]; scope 'profile' means the active source's generation settings. */
 const FIELDS = {
     igen_enabled: ['enabled', 'bool'],
     igen_auto: ['auto', 'bool'],
@@ -366,53 +489,100 @@ const FIELDS = {
     igen_inject: ['inject', 'bool'],
     igen_instruction: ['instruction', 'text'],
     igen_inject_depth: ['inject_depth', 'number'],
+    igen_source: ['source', 'text'],
     igen_url: ['url', 'text'],
     igen_auth: ['auth', 'text'],
-    igen_model: ['model', 'text'],
-    igen_sampler: ['sampler', 'text'],
-    igen_scheduler: ['scheduler', 'text'],
-    igen_width: ['width', 'number'],
-    igen_height: ['height', 'number'],
-    igen_steps: ['steps', 'number'],
-    igen_cfg: ['cfg', 'number'],
-    igen_seed: ['seed', 'number'],
-    igen_prefix: ['prefix', 'text'],
-    igen_negative: ['negative', 'text'],
     igen_save_in_webui: ['save_in_webui', 'bool'],
+    igen_nai_anlas_guard: ['nai_anlas_guard', 'bool'],
+    igen_nai_variety_boost: ['nai_variety_boost', 'bool'],
+    igen_nai_decrisper: ['nai_decrisper', 'bool'],
+    igen_model: ['model', 'text', 'profile'],
+    igen_sampler: ['sampler', 'text', 'profile'],
+    igen_scheduler: ['scheduler', 'text', 'profile'],
+    igen_width: ['width', 'number', 'profile'],
+    igen_height: ['height', 'number', 'profile'],
+    igen_steps: ['steps', 'number', 'profile'],
+    igen_cfg: ['cfg', 'number', 'profile'],
+    igen_seed: ['seed', 'number', 'profile'],
+    igen_prefix: ['prefix', 'text', 'profile'],
+    igen_negative: ['negative', 'text', 'profile'],
 };
 
+const fieldTarget = (scope) => (scope === 'profile' ? profile() : settings());
+
+/** @param {(string|{value: string, text: string})[]} values */
 function setSelectOptions(select, values, current, emptyLabel) {
-    const list = [...values];
-    if (current && !list.includes(current)) list.unshift(current);
+    const list = values.map(v => (typeof v === 'string' ? { value: v, text: v } : v));
+    if (current && !list.some(o => o.value === current)) list.unshift({ value: current, text: current });
     select.innerHTML = '';
     if (emptyLabel !== undefined) select.append(new Option(emptyLabel, ''));
-    for (const value of list) select.append(new Option(value, value));
+    for (const { value, text } of list) select.append(new Option(text, value));
     select.value = current ?? '';
+}
+
+const WEBUI_MODEL_EMPTY = '(whatever the WebUI has loaded)';
+
+/** Fills the source-dependent lists: fixed ones for NovelAI, the last known ones for the WebUI. */
+function fillSourceLists() {
+    const p = profile();
+    const isNai = settings().source === 'novelai';
+    const model = document.getElementById('igen_model');
+    const sampler = document.getElementById('igen_sampler');
+    const scheduler = document.getElementById('igen_scheduler');
+    if (isNai) {
+        setSelectOptions(model, NAI_MODELS, p.model);
+        setSelectOptions(sampler, NAI_SAMPLERS, p.sampler);
+        setSelectOptions(scheduler, NAI_SCHEDULERS, p.scheduler);
+    } else {
+        const lists = webuiLists;
+        setSelectOptions(model, lists.models, p.model, WEBUI_MODEL_EMPTY);
+        setSelectOptions(sampler, lists.samplers, p.sampler);
+        setSelectOptions(scheduler, lists.schedulers, p.scheduler);
+    }
+}
+
+/** Lists fetched from the WebUI on Connect, kept while switching sources. */
+const webuiLists = { models: [], samplers: [], schedulers: [] };
+
+function updateSourceVisibility() {
+    const isNai = settings().source === 'novelai';
+    const show = (id, on) => { document.getElementById(id).style.display = on ? '' : 'none'; };
+    show('igen_webui_box', !isNai);
+    show('igen_webui_extra', !isNai);
+    show('igen_nai_box', isNai);
+    show('igen_nai_extra', isNai);
+    document.getElementById('igen_model_label').textContent = isNai ? 'Model' : 'Checkpoint';
+    document.getElementById('igen_profile_note').textContent = isNai ? '(NovelAI settings)' : '(WebUI settings)';
+    for (const id of ['igen_width', 'igen_height']) document.getElementById(id).step = isNai ? '64' : '16';
 }
 
 function fillUi() {
     const s = settings();
-    for (const [id, [key, type]] of Object.entries(FIELDS)) {
+    updateSourceVisibility();
+    fillSourceLists();
+    for (const [id, [key, type, scope]] of Object.entries(FIELDS)) {
         const el = document.getElementById(id);
-        if (!el) continue;
-        if (type === 'bool') el.checked = !!s[key];
-        else if (el.tagName === 'SELECT') {
-            if (![...el.options].some(o => o.value === s[key])) {
-                setSelectOptions(el, [], s[key], id === 'igen_model' ? '(whatever the WebUI has loaded)' : undefined);
-            }
-            el.value = s[key];
-        } else el.value = s[key];
+        if (!el || el.tagName === 'SELECT' && ['igen_model', 'igen_sampler', 'igen_scheduler'].includes(id)) continue;
+        const target = fieldTarget(scope);
+        if (type === 'bool') el.checked = !!target[key];
+        else el.value = target[key];
     }
+    document.getElementById('igen_source').value = s.source;
 }
 
 function bindUi() {
-    for (const [id, [key, type]] of Object.entries(FIELDS)) {
+    for (const [id, [key, type, scope]] of Object.entries(FIELDS)) {
         const el = document.getElementById(id);
         if (!el) continue;
         el.addEventListener(type === 'bool' || el.tagName === 'SELECT' ? 'change' : 'input', () => {
-            const s = settings();
-            s[key] = type === 'bool' ? el.checked : type === 'number' ? Number(el.value) : el.value;
+            const target = fieldTarget(scope);
+            target[key] = type === 'bool' ? el.checked : type === 'number' ? Number(el.value) : el.value;
             ctx().saveSettingsDebounced();
+            if (key === 'source') {
+                fillUi();
+                setStatusText('Not connected.');
+                document.getElementById('igen_test_out').innerHTML = '';
+            }
             if (['enabled', 'inject', 'instruction', 'inject_depth', 'max_images'].includes(key)) updateInjection();
             if (['enabled', 'show_caption', 'user_messages'].includes(key)) refreshVisibleMessages();
         });
@@ -421,7 +591,8 @@ function bindUi() {
     document.getElementById('igen_test').addEventListener('click', testImage);
     for (const [name, preset] of Object.entries(PRESETS)) {
         document.getElementById(`igen_preset_${name}`).addEventListener('click', () => {
-            Object.assign(settings(), preset);
+            const target = settings().profiles[preset.source];
+            for (const [k, v] of Object.entries(preset.values)) if (v !== undefined) target[k] = v;
             ctx().saveSettingsDebounced();
             fillUi();
         });
@@ -434,23 +605,37 @@ function setStatusText(text, isError = false) {
     el.classList.toggle('igen-error', isError);
 }
 
+async function connectWebui() {
+    const ping = await fetch('/api/sd/ping', {
+        method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify(webuiConnection()),
+    });
+    if (!ping.ok) throw new Error(`could not reach ${settings().url} (start the WebUI with --api)`);
+    const [models, samplers, schedulers] = await Promise.all([
+        sdPost('models', {}).catch(() => []),
+        sdPost('samplers', {}).catch(() => []),
+        sdPost('schedulers', {}).catch(() => []),
+    ]);
+    webuiLists.models = models.map(m => m.value ?? m);
+    webuiLists.samplers = samplers;
+    webuiLists.schedulers = schedulers;
+    fillSourceLists();
+    return `Connected: ${models.length} checkpoints, ${samplers.length} samplers.`;
+}
+
+async function connectNovelai() {
+    const data = await novelaiStatus();
+    const tier = NAI_TIERS[data?.tier] ?? `tier ${data?.tier ?? '?'}`;
+    const steps = data?.trainingStepsLeft ?? {};
+    const anlas = (Number(steps.fixedTrainingStepsLeft) || 0) + (Number(steps.purchasedTrainingSteps) || 0);
+    const active = data?.active === false ? ', subscription inactive' : '';
+    const freeNote = data?.tier === 3 && settings().nai_anlas_guard ? ' Anlas guard on: images are free on Opus.' : '';
+    return `Connected to NovelAI: ${tier}${active}, ${anlas} Anlas.${freeNote}`;
+}
+
 async function connect() {
     setStatusText('Connecting…');
     try {
-        const ping = await fetch('/api/sd/ping', {
-            method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify(connectionBody()),
-        });
-        if (!ping.ok) throw new Error(`could not reach ${settings().url} (start the WebUI with --api)`);
-        const [models, samplers, schedulers] = await Promise.all([
-            sdPost('models', {}).catch(() => []),
-            sdPost('samplers', {}).catch(() => []),
-            sdPost('schedulers', {}).catch(() => []),
-        ]);
-        const s = settings();
-        setSelectOptions(document.getElementById('igen_model'), models.map(m => m.value ?? m), s.model, '(whatever the WebUI has loaded)');
-        setSelectOptions(document.getElementById('igen_sampler'), samplers, s.sampler);
-        setSelectOptions(document.getElementById('igen_scheduler'), schedulers, s.scheduler);
-        setStatusText(`Connected: ${models.length} checkpoints, ${samplers.length} samplers.`);
+        setStatusText(settings().source === 'novelai' ? await connectNovelai() : await connectWebui());
     } catch (error) {
         console.error(LOG, error);
         setStatusText(`Not connected: ${error.message || error}`, true);
@@ -484,12 +669,29 @@ function refreshVisibleMessages() {
 // Init
 // ---------------------------------------------------------------------------
 
+/** Fills in defaults and moves 1.0/1.1 settings (one flat set of generation fields) into the WebUI profile. */
+function loadSettings(saved) {
+    const s = Object.assign({}, defaults, saved);
+    if (s.instruction === OLD_DEFAULT_INSTRUCTION) s.instruction = DEFAULT_INSTRUCTION;
+    const legacy = {};
+    for (const key of PROFILE_KEYS) {
+        if (key in s) {
+            legacy[key] = s[key];
+            delete s[key];
+        }
+    }
+    const profiles = s.profiles ?? {};
+    s.profiles = {
+        webui: Object.assign({}, PROFILE_DEFAULTS.webui, profiles.webui ?? legacy),
+        novelai: Object.assign({}, PROFILE_DEFAULTS.novelai, profiles.novelai),
+    };
+    if (!(s.source in s.profiles)) s.source = 'webui';
+    return s;
+}
+
 async function init() {
     const context = ctx();
-    context.extensionSettings[MODULE] = Object.assign({}, defaults, context.extensionSettings[MODULE]);
-    if (context.extensionSettings[MODULE].instruction === OLD_DEFAULT_INSTRUCTION) {
-        context.extensionSettings[MODULE].instruction = DEFAULT_INSTRUCTION;
-    }
+    context.extensionSettings[MODULE] = loadSettings(context.extensionSettings[MODULE]);
 
     const html = await (await fetch(new URL('settings.html', import.meta.url))).text();
     const container = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
