@@ -45,9 +45,13 @@ Requests go through SillyTavern's server (its `/api/sd` proxy), so the WebUI nee
 1. In SillyTavern, open **API Connections**, choose **NovelAI**, paste your NovelAI key and connect once. The key is stored by SillyTavern's server, and this extension never sees it.
 2. In the Image Gen Tag panel, set **Image source** to **NovelAI** and click **Connect**. It shows your subscription tier and Anlas.
 
+**Models:** NAI Diffusion **V5** (Full, Full with Medium effort, Curated), V4.5 (Full, Curated), V4, V3 and Furry V3. The **NovelAI V5** and **NovelAI V4.5** buttons set suitable defaults.
+
+**V5 and your Opus allowance:** V4.5 and older are unlimited on Opus. V5's free images instead come from a usage bar that refills over time (about 7,000 images a month at default settings). When the bar is empty, V5 images cost Anlas. If you generate a lot, V4.5 is the safe default. Medium effort (V5 Full only) always runs 14 steps of Euler Ancestral and ignores the negative prompt, but uses less of the bar.
+
 **Anlas guard** (on by default) keeps every request within what Opus generates for free: at most 28 steps and 1 megapixel. Larger sizes are scaled down, keeping the aspect ratio, to multiples of 64. Turn it off only if you mean to spend Anlas, since auto-generation can produce many images.
 
-The WebUI and NovelAI each keep their own generation settings (model, sampler, size, prompts), so switching back and forth doesn't overwrite either one. **NovelAI defaults** sets NAI Diffusion V4.5 Full, 28 steps, CFG 5, Euler Ancestral, Karras, 832×1216.
+The WebUI and NovelAI each keep their own generation settings (model, sampler, size, prompts), so switching back and forth doesn't overwrite either one. **NovelAI V5** sets V5 Full, 23 steps, CFG 5, Euler Ancestral, Karras, 832×1216. **NovelAI V4.5** sets V4.5 Full with 28 steps.
 
 ## Settings
 
@@ -59,7 +63,7 @@ The WebUI and NovelAI each keep their own generation settings (model, sampler, s
 | Add instructions to the prompt | Injects the editable instruction text at the chosen depth, so the AI writes tags. |
 | Image source | Stable Diffusion WebUI or NovelAI. Each has its own generation settings. |
 | Checkpoint / Model | WebUI: the checkpoint (empty = whatever is loaded). NovelAI: the NAI model. |
-| Sampler, Schedule, Steps, CFG, Size, Seed | Standard txt2img settings. Presets: **Anima** (30 steps, CFG 4, Euler, Simple), **MOSS-Image** (25 steps, CFG 2.5, ER SDE, Simple), **SDXL**, **NovelAI**. |
+| Sampler, Schedule, Steps, CFG, Size, Seed | Standard txt2img settings. Presets: **Anima** (30 steps, CFG 4, Euler, Simple), **MOSS-Image** (25 steps, CFG 2.5, ER SDE, Simple), **SDXL**, **NovelAI V5**, **NovelAI V4.5**. |
 | Always add before the prompt | Quality tags added in front of every prompt. |
 | Negative prompt | Sent with every image. |
 

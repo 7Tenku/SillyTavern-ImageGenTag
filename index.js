@@ -84,9 +84,13 @@ const PRESETS = {
     moss: { source: 'webui', values: { steps: 25, cfg: 2.5, sampler: 'ER SDE', scheduler: 'Simple' } },
     sdxl: { source: 'webui', values: { steps: 28, cfg: 5.5, sampler: 'Euler a', scheduler: 'Automatic' } },
     nai: { source: 'novelai', values: { ...PROFILE_DEFAULTS.novelai, prefix: undefined, negative: undefined } },
+    nai5: { source: 'novelai', values: { model: 'nai-diffusion-5-full', steps: 23, cfg: 5, sampler: 'k_euler_ancestral', scheduler: 'karras', width: 832, height: 1216 } },
 };
 
 const NAI_MODELS = [
+    { value: 'nai-diffusion-5-full', text: 'NAI Diffusion V5 (Full)' },
+    { value: 'nai-diffusion-5-full-medium', text: 'NAI Diffusion V5 (Full, Medium effort)' },
+    { value: 'nai-diffusion-5-curated', text: 'NAI Diffusion V5 (Curated)' },
     { value: 'nai-diffusion-4-5-full', text: 'NAI Diffusion Anime V4.5 (Full)' },
     { value: 'nai-diffusion-4-5-curated', text: 'NAI Diffusion Anime V4.5 (Curated)' },
     { value: 'nai-diffusion-4-full', text: 'NAI Diffusion Anime V4 (Full)' },
@@ -94,7 +98,9 @@ const NAI_MODELS = [
     { value: 'nai-diffusion-3', text: 'NAI Diffusion Anime V3' },
     { value: 'nai-diffusion-furry-3', text: 'NAI Diffusion Furry V3' },
 ];
-const NAI_SAMPLERS = ['k_euler_ancestral', 'k_euler', 'k_dpmpp_2m', 'k_dpmpp_sde', 'k_dpmpp_2s_ancestral', 'k_dpm_fast', 'ddim'];
+const NAI_SAMPLERS = ['k_euler_ancestral', 'k_euler', 'k_dpmpp_2m', 'k_dpmpp_2m_sde', 'k_dpmpp_sde', 'k_dpmpp_2s_ancestral', 'k_dpm_fast', 'ddim'];
+/** V5 Full's Medium effort mode only runs 14 steps of Euler Ancestral and takes no custom negative prompt. */
+const isNaiMediumEffort = (model) => /^nai-diffusion-5.*-medium$/.test(String(model));
 const NAI_SCHEDULERS = ['karras', 'native', 'exponential', 'polyexponential'];
 const NAI_TIERS = { 0: 'Paper', 1: 'Tablet', 2: 'Scroll', 3: 'Opus' };
 const NAI_FREE_PIXELS = 1024 * 1024;
@@ -335,7 +341,10 @@ function novelaiSize(p, guard) {
 async function generateNovelai(prompt) {
     const s = settings();
     const p = s.profiles.novelai;
-    const { width, height, steps } = novelaiSize(p, s.nai_anlas_guard);
+    const size = novelaiSize(p, s.nai_anlas_guard);
+    const { width, height } = size;
+    const medium = isNaiMediumEffort(p.model);
+    const steps = medium ? 14 : size.steps;
     // Pick the seed here (instead of letting the server do it) so it can be recorded.
     const seed = Number(p.seed) >= 0 ? Number(p.seed) : Math.floor(Math.random() * 4294967295);
     const response = await fetch('/api/novelai/generate-image', {
@@ -343,9 +352,9 @@ async function generateNovelai(prompt) {
         headers: ctx().getRequestHeaders(),
         body: JSON.stringify({
             prompt: joinPrompt(p.prefix, prompt),
-            negative_prompt: p.negative,
+            negative_prompt: medium ? '' : p.negative,
             model: p.model,
-            sampler: p.sampler,
+            sampler: medium ? 'k_euler_ancestral' : p.sampler,
             scheduler: p.scheduler,
             steps,
             scale: Number(p.cfg),
@@ -361,7 +370,10 @@ async function generateNovelai(prompt) {
         throw new Error('No NovelAI key: in SillyTavern open API Connections, choose NovelAI, paste your key and connect.');
     }
     if (!response.ok) {
-        throw new Error(`NovelAI refused the request (${response.status}). Check your subscription and Anlas; the SillyTavern server console has the details.`);
+        const v5 = String(p.model).startsWith('nai-diffusion-5')
+            ? ' V5 also stops being free once the Opus usage bar for V5 is empty; V4.5 stays unlimited.'
+            : '';
+        throw new Error(`NovelAI refused the request (${response.status}). Check your subscription and Anlas; the SillyTavern server console has the details.${v5}`);
     }
     const image = (await response.text()).trim();
     if (!image) throw new Error('NovelAI returned no image');
@@ -556,10 +568,22 @@ function updateSourceVisibility() {
     for (const id of ['igen_width', 'igen_height']) document.getElementById(id).step = isNai ? '64' : '16';
 }
 
+function updateNaiNote() {
+    const el = document.getElementById('igen_nai_model_note');
+    const model = settings().profiles.novelai.model;
+    let note = '';
+    if (String(model).startsWith('nai-diffusion-5')) {
+        note = 'V5: on Opus, free images (up to 28 steps and 1 megapixel) come from a usage bar that refills over time, about 7,000 a month. When it is empty, V5 costs Anlas. V4.5 stays unlimited.';
+        if (isNaiMediumEffort(model)) note += ' Medium effort always runs 14 steps of Euler Ancestral and ignores the negative prompt.';
+    }
+    el.textContent = note;
+}
+
 function fillUi() {
     const s = settings();
     updateSourceVisibility();
     fillSourceLists();
+    updateNaiNote();
     for (const [id, [key, type, scope]] of Object.entries(FIELDS)) {
         const el = document.getElementById(id);
         if (!el || el.tagName === 'SELECT' && ['igen_model', 'igen_sampler', 'igen_scheduler'].includes(id)) continue;
@@ -583,6 +607,7 @@ function bindUi() {
                 setStatusText('Not connected.');
                 document.getElementById('igen_test_out').innerHTML = '';
             }
+            if (key === 'model') updateNaiNote();
             if (['enabled', 'inject', 'instruction', 'inject_depth', 'max_images'].includes(key)) updateInjection();
             if (['enabled', 'show_caption', 'user_messages'].includes(key)) refreshVisibleMessages();
         });

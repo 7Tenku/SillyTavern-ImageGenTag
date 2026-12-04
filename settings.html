@@ -41,7 +41,7 @@
 
             <div id="igen_nai_box">
                 <small>Uses the NovelAI key saved in SillyTavern: open <b>API Connections</b>, pick <b>NovelAI</b>, paste your key and connect once. The key stays on the SillyTavern server.</small>
-                <label class="checkbox_label"><input id="igen_nai_anlas_guard" type="checkbox"> <span>Anlas guard: keep requests free on Opus (at most 28 steps and 1 megapixel)</span></label>
+                <label class="checkbox_label"><input id="igen_nai_anlas_guard" type="checkbox"> <span>Anlas guard: keep requests in Opus's free range (at most 28 steps and 1 megapixel)</span></label>
                 <label class="checkbox_label"><input id="igen_nai_variety_boost" type="checkbox"> <span>Variety boost</span></label>
                 <label class="checkbox_label"><input id="igen_nai_decrisper" type="checkbox"> <span>Decrisper</span></label>
             </div>
@@ -89,8 +89,10 @@
             </div>
             <div id="igen_nai_extra">
                 <div class="flex-container">
-                    <div id="igen_preset_nai" class="menu_button" title="NAI V4.5 Full, 28 steps, CFG 5, Euler Ancestral, Karras, 832×1216">NovelAI defaults</div>
+                    <div id="igen_preset_nai5" class="menu_button" title="NAI V5 Full, 23 steps, CFG 5, Euler Ancestral, Karras, 832×1216">NovelAI V5</div>
+                    <div id="igen_preset_nai" class="menu_button" title="NAI V4.5 Full, 28 steps, CFG 5, Euler Ancestral, Karras, 832×1216">NovelAI V4.5</div>
                 </div>
+                <small id="igen_nai_model_note"></small>
             </div>
         </div>
     </div>
